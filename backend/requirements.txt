@@ -1,11 +1,17 @@
+# Core dependencies for the 2.5D Hand Bone Visualization demo (backend/app/)
 fastapi
 uvicorn
 python-multipart
 numpy
-scikit-image
+pillow
 opencv-python-headless
-scipy
 trimesh
+torch
+torchvision
+
+# Legacy dependencies retained only for the previous mannequin pipeline (wrist_reconstruction/)
+scikit-image
+scipy
 matplotlib
 lxml
 shapely

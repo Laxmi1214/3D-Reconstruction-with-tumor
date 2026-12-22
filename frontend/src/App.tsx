@@ -1,609 +1,652 @@
-import { useState, useEffect } from 'react';
-import axios from 'axios';
-import Viewer3D from './components/Viewer3D';
-import type { CaliperData } from './components/Viewer3D';
+import { useCallback, useEffect, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import {
-  UploadCloud,
+  Activity,
+  AlertTriangle,
   CheckCircle2,
-  Download,
-  Ruler,
+  Crosshair,
+  FileImage,
   Layers,
+  Loader2,
   Sparkles,
-  ShieldCheck,
-  Box,
-  RotateCw,
-  Crosshair
+  Upload,
 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+import {
+  checkHealth,
+  classifyXray,
+  reconstructBone,
+  saveManualAnnotation,
+  segmentXray,
+  toAbsoluteUrl,
+} from './api';
+import { BoneViewer3D } from './components/BoneViewer3D';
+import { XrayRegionSelector } from './components/XrayRegionSelector';
+import type {
+  ClassifyResponse,
+  HealthResponse,
+  ReconstructResponse,
+  RegionPx,
+  SegmentResponse,
+} from './types';
 
-interface AccuracyReport {
-  target_width_mm: number;
-  mesh_width_mm: number;
-  width_error_mm: number;
-  target_depth_mm: number;
-  mesh_depth_mm: number;
-  depth_error_mm: number;
-  verdict_1mm: string;
-  inspection_plane_z_mm: number;
-  inspection_plane_ratio?: number;
-  handedness?: 'LEFT' | 'RIGHT';
-}
-
-interface SlicerEstimates {
-  solid_volume_cm3: number;
-  printed_volume_cm3: number;
-  weights_grams: {
-    PLA: number;
-    PETG: number;
-    TPU_Flexible: number;
-    SLA_Resin: number;
-  };
-  estimated_print_time_hours: number;
-  recommended_layer_height_mm: number;
-  support_needed_pct: number;
-}
-
-interface ReconstructionResponse {
-  status: string;
-  message: string;
-  obj: string;
-  processing_time_sec: number;
-  caliper_accuracy: AccuracyReport;
-  mesh_statistics: {
-    vertex_count: number;
-    triangle_count: number;
-    is_watertight: boolean;
-    bounding_box_mm: number[];
-  };
-  slicer_estimates: SlicerEstimates;
-  diagnostic_images: {
-    ap_caliper_overlay?: string;
-    lat_caliper_overlay?: string;
-    ap_contour_overlay?: string;
-    lat_contour_overlay?: string;
-    metric_profile_plot?: string;
-    qc_printability_sheet?: string;
-  };
-  download_urls: {
-    stl: string;
-    three_mf: string;
-  };
-}
+type ViewTab = 'original' | 'gradcam' | 'segmented' | 'depth';
+type SegVariant = 'segmented' | 'transparent' | 'contours' | 'mask';
 
 export default function App() {
-  const [apImage, setApImage] = useState<File | null>(null);
-  const [latImage, setLatImage] = useState<File | null>(null);
-  const [apPreview, setApPreview] = useState<string>('');
-  const [latPreview, setLatPreview] = useState<string>('');
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [backendOffline, setBackendOffline] = useState(false);
 
-  const [wristWidth, setWristWidth] = useState<number>(56.0);
-  const [wristDepth, setWristDepth] = useState<number>(38.0);
-  const [wristCircumference, setWristCircumference] = useState<number>(150.0);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
 
-  const [loading, setLoading] = useState(false);
-  const [currentStep, setCurrentStep] = useState<string>('');
-  const [result, setResult] = useState<ReconstructionResponse | null>(null);
-  const [activeTab, setActiveTab] = useState<'caliper' | 'diagnostics'>('caliper');
-  const [activeModalImage, setActiveModalImage] = useState<string | null>(null);
-  const [showCaliper, setShowCaliper] = useState(true);
+  const [activeTab, setActiveTab] = useState<ViewTab>('original');
+  const [segMethod, setSegMethod] = useState<'otsu' | 'adaptive' | 'manual'>('otsu');
+  const [manualThreshold, setManualThreshold] = useState(127);
+  const [segVariant, setSegVariant] = useState<SegVariant>('segmented');
 
-  // Quick load sample clinical images and measurements
-  const handleLoadSample = async () => {
+  const [classifyResult, setClassifyResult] = useState<ClassifyResponse | null>(null);
+  const [segmentResult, setSegmentResult] = useState<SegmentResponse | null>(null);
+  const [reconstructResult, setReconstructResult] = useState<ReconstructResponse | null>(null);
+
+  const [manualRegion, setManualRegion] = useState<RegionPx | null>(null);
+  const [showHighlight, setShowHighlight] = useState(true);
+  const [simulateDeformation, setSimulateDeformation] = useState(false);
+
+  const [busyStep, setBusyStep] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const loadHealth = useCallback(async () => {
     try {
-      const apRes = await fetch('/AP_Sample_Img.jpeg');
-      const apBlob = await apRes.blob();
-      const apFile = new File([apBlob], 'AP_Sample_Img.jpeg', { type: 'image/jpeg' });
-      setApImage(apFile);
-      setApPreview('/AP_Sample_Img.jpeg');
-
-      const latRes = await fetch('/L_Sample_Img.jpeg');
-      const latBlob = await latRes.blob();
-      const latFile = new File([latBlob], 'L_Sample_Img.jpeg', { type: 'image/jpeg' });
-      setLatImage(latFile);
-      setLatPreview('/L_Sample_Img.jpeg');
-
-      setWristWidth(56.0);
-      setWristDepth(38.0);
-      setWristCircumference(150.0);
-    } catch (err) {
-      console.error('Failed to load sample data:', err);
+      const data = await checkHealth();
+      setHealth(data);
+      setBackendOffline(false);
+    } catch {
+      setHealth(null);
+      setBackendOffline(true);
     }
-  };
-
-  // Automatically load clinical sample images and anchor measurements on initial load
-  useEffect(() => {
-    handleLoadSample();
   }, []);
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>, type: 'ap' | 'lat') => {
+  useEffect(() => {
+    void loadHealth();
+  }, [loadHealth]);
+
+  useEffect(() => {
+    return () => {
+      if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+    };
+  }, [localPreviewUrl]);
+
+  const handleFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (type === 'ap') {
-        setApImage(file);
-        setApPreview(URL.createObjectURL(file));
-      } else {
-        setLatImage(file);
-        setLatPreview(URL.createObjectURL(file));
-      }
-    }
+    if (!file) return;
+
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+    setSelectedFile(file);
+    setLocalPreviewUrl(URL.createObjectURL(file));
+
+    // Reset previous analysis outputs
+    setClassifyResult(null);
+    setSegmentResult(null);
+    setReconstructResult(null);
+    setManualRegion(null);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setActiveTab('original');
   };
 
-  const handleReconstruct = async () => {
-    if (!apImage || !latImage) return;
-
-    setLoading(true);
-    setResult(null);
-
-    // Multi-step progress animations
-    setCurrentStep('Step 1: Anchoring metric millimeter scale...');
-    const t1 = setTimeout(() => setCurrentStep('Step 2: Slicing 111 metric cross-sections...'), 600);
-    const t2 = setTimeout(() => setCurrentStep('Step 3: 3D Reconstruction mesh lofting & smoothing...'), 1200);
-    const t3 = setTimeout(() => setCurrentStep('Step 4: Precision planar cut & watertight audit...'), 1800);
+  const handleRunFullAnalysis = async () => {
+    if (!selectedFile) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
 
     try {
-      const formData = new FormData();
-      formData.append('ap_image', apImage);
-      formData.append('lat_image', latImage);
-      formData.append('wrist_width_mm', wristWidth.toString());
-      formData.append('wrist_depth_mm', wristDepth.toString());
-      formData.append('wrist_circumference_mm', wristCircumference.toString());
-      formData.append('trim_height_mm', '6.0');
+      setBusyStep('Classifying X-ray & generating Grad-CAM...');
+      const cls = await classifyXray(selectedFile);
+      setClassifyResult(cls);
 
-      const response = await axios.post<ReconstructionResponse>(`${API_BASE}/reconstruct`, formData);
-      setResult(response.data);
-    } catch (err: any) {
-      console.error('Reconstruction failed:', err);
-      alert('Reconstruction failed: ' + (err.response?.data?.error || err.message));
+      setBusyStep('Segmenting visible bone regions...');
+      const seg = await segmentXray({
+        fileId: cls.file_id,
+        method: segMethod,
+        manualThreshold,
+      });
+      setSegmentResult(seg);
+
+      setBusyStep('Generating approximate 2.5D bone mesh...');
+      const rec = await reconstructBone({
+        fileId: cls.file_id,
+        region: manualRegion,
+        simulateDeformation,
+        exportFormat: 'glb',
+      });
+      setReconstructResult(rec);
+      setShowHighlight(true);
+      setInfoMsg('Analysis complete. You can rotate the 2.5D model or draw a region on the Original X-ray.');
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        'Request failed. Please confirm the FastAPI backend is running on port 8000.';
+      setErrorMsg(msg);
     } finally {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-      setLoading(false);
-      setCurrentStep('');
+      setBusyStep(null);
     }
   };
 
-  // Live Ramanujan perimeter estimation
-  const a = wristWidth / 2.0;
-  const b = wristDepth / 2.0;
-  const h = (a + b > 0) ? Math.pow(a - b, 2) / Math.pow(a + b, 2) : 0;
-  const theoreticalPerimeter = Math.PI * (a + b) * (1.0 + (3.0 * h) / (10.0 + Math.sqrt(Math.max(0.001, 4.0 - 3.0 * h))));
-  const perimDiff = Math.abs(wristCircumference - theoreticalPerimeter);
+  const handleApplyManualHighlight = async () => {
+    if (!manualRegion) return;
+    const activeFileId = segmentResult?.file_id ?? classifyResult?.file_id;
+    if (!activeFileId) {
+      setErrorMsg('Please run analysis first before applying a manual highlight.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      setBusyStep('Saving manual region & updating 2.5D highlight...');
+      await saveManualAnnotation(activeFileId, manualRegion, 'suspected_region', 'Doctor manual selection');
+      const rec = await reconstructBone({
+        fileId: activeFileId,
+        region: manualRegion,
+        simulateDeformation,
+        exportFormat: 'glb',
+      });
+      setReconstructResult(rec);
+      setShowHighlight(true);
+      setInfoMsg(
+        rec.highlight_info.highlighted
+          ? `Highlighted ${rec.highlight_info.highlighted_vertex_count} bone vertices (manual selection).`
+          : 'No bone vertices fell inside the selected box. Try drawing over a bone region.',
+      );
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        'Failed to apply manual highlight.';
+      setErrorMsg(msg);
+    } finally {
+      setBusyStep(null);
+    }
+  };
+
+  const handleRerunSegmentation = async () => {
+    const activeFileId = classifyResult?.file_id ?? segmentResult?.file_id;
+    if (!selectedFile && !activeFileId) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      setBusyStep('Re-running bone segmentation...');
+      const seg = await segmentXray({
+        file: activeFileId ? undefined : selectedFile ?? undefined,
+        fileId: activeFileId,
+        method: segMethod,
+        manualThreshold,
+      });
+      setSegmentResult(seg);
+
+      setBusyStep('Rebuilding approximate 2.5D bone mesh...');
+      const rec = await reconstructBone({
+        fileId: seg.file_id,
+        region: manualRegion,
+        simulateDeformation,
+        exportFormat: 'glb',
+      });
+      setReconstructResult(rec);
+      setActiveTab('segmented');
+      setInfoMsg(`Segmentation updated (${seg.method}, coverage ${seg.bone_coverage_percent}%).`);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        'Failed to re-run segmentation.';
+      setErrorMsg(msg);
+    } finally {
+      setBusyStep(null);
+    }
+  };
+
+  const originalDisplayUrl = toAbsoluteUrl(classifyResult?.original_url) ?? localPreviewUrl;
+  const gradcamUrl = toAbsoluteUrl(classifyResult?.gradcam_overlay_url);
+  const depthMapUrl = toAbsoluteUrl(reconstructResult?.depth_map_url);
+  const modelGlbUrl = reconstructResult
+    ? `${toAbsoluteUrl(reconstructResult.glb_url)}?v=${reconstructResult.mesh_stats.vertex_count}-${reconstructResult.highlight_info.highlighted_vertex_count}-${reconstructResult.highlight_info.simulated_deformation_applied}`
+    : null;
+  const modelObjUrl = toAbsoluteUrl(reconstructResult?.obj_url);
+
+  const segImageUrl = segmentResult
+    ? toAbsoluteUrl(
+        segVariant === 'transparent'
+          ? segmentResult.transparent_image_url
+          : segVariant === 'contours'
+            ? segmentResult.contour_overlay_url
+            : segVariant === 'mask'
+              ? segmentResult.bone_mask_url
+              : segmentResult.segmented_image_url,
+      )
+    : null;
+
+  const isAbnormal = classifyResult?.classification === 'abnormal';
+  const scorePct = classifyResult ? Math.round(classifyResult.abnormality_score * 1000) / 10 : 0;
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-[#0b0d11] text-gray-100 font-sans antialiased overflow-hidden">
-      {/* ------------------------------------------------------------- */}
-      {/* Top Header Bar */}
-      {/* ------------------------------------------------------------- */}
-      <header className="flex h-16 w-full items-center justify-between border-b border-gray-800/80 bg-gray-950/70 px-6 backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-400 text-white shadow-lg shadow-emerald-500/20">
-            <Box className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold tracking-tight text-white">Wrist 3D Reconstruct Studio</h1>
-              <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-400 ring-1 ring-emerald-500/30">
-                1mm Strict Accuracy
-              </span>
+    <div className="min-h-screen bg-[#0b1120] text-slate-100">
+      {/* Header */}
+      <header className="border-b border-slate-800 bg-slate-950/80 backdrop-blur">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400 ring-1 ring-sky-500/30">
+              <Activity className="h-5 w-5" />
             </div>
-            <p className="text-xs text-gray-400">2D Bi-Planar Radiographs to Watertight 3D Reconstruction STL</p>
+            <div>
+              <h1 className="text-base font-semibold tracking-tight text-slate-100">
+                AI Hand Bone Visualization Studio
+              </h1>
+              <p className="text-xs text-slate-400">
+                2D X-ray → Classification • Grad-CAM • Segmentation • Approximate 2.5D Bones
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={handleLoadSample}
-            className="flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-900/90 px-3.5 py-1.5 text-xs font-medium text-gray-200 transition hover:border-emerald-500/50 hover:bg-gray-800 hover:text-emerald-300"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-            Load Sample Hand
-          </button>
-          <div className="flex items-center gap-2 rounded-full border border-gray-800 bg-gray-900 px-3 py-1 text-xs text-gray-300">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            Backend Active
+          <div className="flex items-center gap-2.5">
+            <span className="hidden rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-200 sm:inline-block">
+              Demo Only • Not for Clinical Diagnosis
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadHealth()}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${
+                backendOffline
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  backendOffline ? 'bg-rose-400' : 'bg-emerald-400'
+                }`}
+              />
+              {backendOffline
+                ? 'Backend Offline'
+                : health?.model_loaded
+                  ? `API Online • DenseNet-169 (${health.device.toUpperCase()})`
+                  : 'API Online (Model Loading...)'}
+            </button>
           </div>
         </div>
       </header>
 
-      {/* ------------------------------------------------------------- */}
-      {/* Main Workspace (Split Grid) */}
-      {/* ------------------------------------------------------------- */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left Control & Input Sidebar */}
-        <aside className="w-[430px] flex-shrink-0 border-r border-gray-800/80 bg-[#0e1117] flex flex-col overflow-y-auto">
-          <div className="p-5 space-y-5">
-            {/* 1. 2D Bi-Planar Images */}
-            <div className="rounded-xl border border-gray-800 bg-gray-950/60 p-4 shadow-sm">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <Layers className="h-3.5 w-3.5" /> 1. Bi-Planar 2D Radiographs
-                </span>
-                <span className="text-[11px] text-gray-500">AP & Lateral</span>
-              </div>
+      <main className="mx-auto grid max-w-[1440px] grid-cols-1 gap-5 px-5 py-5 lg:grid-cols-12">
+        {/* Left Sidebar */}
+        <aside className="flex flex-col gap-4 lg:col-span-3">
+          {/* Upload card */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <Upload className="h-3.5 w-3.5 text-sky-400" />
+              1. Upload Hand X-ray
+            </h2>
 
-              <div className="grid grid-cols-2 gap-3">
-                {/* AP Image */}
-                <div>
-                  <label className="block text-[11px] font-medium text-gray-400 mb-1">AP View (Front)</label>
-                  <label className="flex flex-col items-center justify-center h-32 rounded-lg border border-dashed border-gray-700 bg-gray-900/40 hover:border-emerald-500/50 hover:bg-gray-900 transition cursor-pointer relative overflow-hidden group">
-                    {apPreview ? (
-                      <img src={apPreview} alt="AP Preview" className="h-full w-full object-contain p-1" />
-                    ) : (
-                      <div className="flex flex-col items-center text-center p-2">
-                        <UploadCloud className="h-6 w-6 text-gray-400 group-hover:text-emerald-400 mb-1" />
-                        <span className="text-[11px] text-gray-400">Upload AP</span>
-                      </div>
-                    )}
-                    <input type="file" accept="image/*" onChange={(e) => handleImageChange(e, 'ap')} className="hidden" />
-                  </label>
-                </div>
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-600 bg-slate-950/60 px-4 py-5 text-center transition hover:border-sky-500/60 hover:bg-slate-900">
+              <FileImage className="mb-2 h-6 w-6 text-slate-400" />
+              <span className="text-xs font-medium text-slate-200">
+                {selectedFile ? selectedFile.name : 'Choose JPG, JPEG, or PNG'}
+              </span>
+              <span className="mt-0.5 text-[11px] text-slate-500">
+                {selectedFile
+                  ? `${(selectedFile.size / 1024).toFixed(1)} KB`
+                  : 'Single hand radiograph'}
+              </span>
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                onChange={handleFileSelect}
+                className="sr-only"
+              />
+            </label>
 
-                {/* Lateral Image */}
-                <div>
-                  <label className="block text-[11px] font-medium text-gray-400 mb-1">Lateral View (Side)</label>
-                  <label className="flex flex-col items-center justify-center h-32 rounded-lg border border-dashed border-gray-700 bg-gray-900/40 hover:border-emerald-500/50 hover:bg-gray-900 transition cursor-pointer relative overflow-hidden group">
-                    {latPreview ? (
-                      <img src={latPreview} alt="Lateral Preview" className="h-full w-full object-contain p-1" />
-                    ) : (
-                      <div className="flex flex-col items-center text-center p-2">
-                        <UploadCloud className="h-6 w-6 text-gray-400 group-hover:text-emerald-400 mb-1" />
-                        <span className="text-[11px] text-gray-400">Upload LAT</span>
-                      </div>
-                    )}
-                    <input type="file" accept="image/*" onChange={(e) => handleImageChange(e, 'lat')} className="hidden" />
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Physical Caliper Measurements */}
-            <div className="rounded-xl border border-gray-800 bg-gray-950/60 p-4 shadow-sm">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <Ruler className="h-3.5 w-3.5" /> 2. Physical Measurements (The 1mm Secret)
-                </span>
-                <span className="text-[11px] text-emerald-400/80 font-mono">Ground-Truth mm</span>
-              </div>
-
-              <div className="space-y-3">
-                {/* Wrist Width */}
-                <div>
-                  <div className="flex justify-between text-xs text-gray-300 mb-1">
-                    <span>Wrist Width (Radial-Ulnar Styloid)</span>
-                    <span className="font-mono text-emerald-400 font-semibold">{wristWidth.toFixed(1)} mm</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="range"
-                      min="40"
-                      max="75"
-                      step="0.5"
-                      value={wristWidth}
-                      onChange={(e) => setWristWidth(parseFloat(e.target.value))}
-                      className="w-full accent-emerald-500"
-                    />
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={wristWidth}
-                      onChange={(e) => setWristWidth(parseFloat(e.target.value) || 0)}
-                      className="w-16 rounded border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-right font-mono text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Wrist Depth */}
-                <div>
-                  <div className="flex justify-between text-xs text-gray-300 mb-1">
-                    <span>Wrist Depth (Palmar-Dorsal Thickness)</span>
-                    <span className="font-mono text-teal-400 font-semibold">{wristDepth.toFixed(1)} mm</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="range"
-                      min="25"
-                      max="55"
-                      step="0.5"
-                      value={wristDepth}
-                      onChange={(e) => setWristDepth(parseFloat(e.target.value))}
-                      className="w-full accent-teal-500"
-                    />
-                    <input
-                      type="number"
-                      step="0.1"
-                      value={wristDepth}
-                      onChange={(e) => setWristDepth(parseFloat(e.target.value) || 0)}
-                      className="w-16 rounded border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-right font-mono text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Wrist Circumference */}
-                <div>
-                  <div className="flex justify-between text-xs text-gray-300 mb-1">
-                    <span>Wrist Circumference (Tape Reading)</span>
-                    <span className="font-mono text-amber-400 font-semibold">{wristCircumference.toFixed(1)} mm</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="range"
-                      min="120"
-                      max="190"
-                      step="1"
-                      value={wristCircumference}
-                      onChange={(e) => setWristCircumference(parseFloat(e.target.value))}
-                      className="w-full accent-amber-500"
-                    />
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={wristCircumference}
-                      onChange={(e) => setWristCircumference(parseFloat(e.target.value) || 0)}
-                      className="w-16 rounded border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs text-right font-mono text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Live Ellipse Consistency Badge */}
-                <div className="mt-2 rounded-lg bg-gray-900/80 p-2.5 border border-gray-800 text-[11px] text-gray-300 flex items-center justify-between">
-                  <span>Theoretical Perimeter: <strong className="text-white font-mono">{theoreticalPerimeter.toFixed(1)} mm</strong></span>
-                  <span className={`flex items-center gap-1 font-semibold ${perimDiff <= 6.0 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    <CheckCircle2 className="h-3 w-3" />
-                    {perimDiff <= 6.0 ? 'Consistent (Δ < 6mm)' : 'Check Tape'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* 3. Reconstruct Button */}
             <button
-              onClick={handleReconstruct}
-              disabled={loading || !apImage || !latImage}
-              className={`w-full flex items-center justify-center gap-2 rounded-xl py-3.5 px-4 font-semibold text-sm transition shadow-lg ${
-                loading || !apImage || !latImage
-                  ? 'bg-gray-800 text-gray-500 cursor-not-allowed border border-gray-700'
-                  : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white hover:from-emerald-600 hover:to-teal-600 shadow-emerald-500/25 active:scale-[0.99]'
-              }`}
+              type="button"
+              disabled={!selectedFile || Boolean(busyStep)}
+              onClick={() => void handleRunFullAnalysis()}
+              className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {loading ? (
+              {busyStep ? (
                 <>
-                  <RotateCw className="h-4 w-4 animate-spin text-white" />
-                  <span>{currentStep || 'Running 3D Reconstruction...'}</span>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Processing...
                 </>
               ) : (
                 <>
                   <Sparkles className="h-4 w-4" />
-                  <span>3D Reconstruction</span>
+                  Analyze X-ray
                 </>
               )}
             </button>
-          </div>
-        </aside>
 
-        {/* Right Main 3D Viewport & Diagnostic Results */}
-        <main className="flex-1 flex flex-col bg-[#090b0e] overflow-hidden">
-          {/* Top Control Bar */}
-          <div className="h-14 border-b border-gray-800/80 bg-gray-950/60 px-6 flex items-center justify-between">
-            {/* 1mm Accuracy Status Banner */}
-            {result ? (
-              <div className="flex items-center gap-2.5">
-                <div className="flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 border border-emerald-500/30 text-emerald-400 text-xs font-semibold shadow-sm">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  <span>1mm ACCURACY: {result.caliper_accuracy.verdict_1mm}</span>
-                </div>
-                <span className="text-xs text-gray-400">
-                  Width Err: <strong className="text-white font-mono">{result.caliper_accuracy.width_error_mm.toFixed(2)} mm</strong> | Depth Err: <strong className="text-white font-mono">{result.caliper_accuracy.depth_error_mm.toFixed(2)} mm</strong>
-                </span>
-              </div>
+            {busyStep && (
+              <p className="mt-2 text-center text-[11px] text-sky-300">{busyStep}</p>
+            )}
+          </section>
+
+          {/* AI Classification card */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <Activity className="h-3.5 w-3.5 text-sky-400" />
+              2. AI Classification (MURA)
+            </h2>
+
+            {!classifyResult ? (
+              <p className="text-xs text-slate-500">
+                Run analysis to classify as normal or abnormal and generate the Grad-CAM overlay.
+              </p>
             ) : (
-              <div className="text-xs text-gray-400 flex items-center gap-2">
-                <Box className="h-4 w-4 text-gray-500" />
-                <span>Ready for 3D reconstruction. Load images on the left.</span>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold uppercase ${
+                      isAbnormal
+                        ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40'
+                        : 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                    }`}
+                  >
+                    {isAbnormal ? (
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {classifyResult.classification}
+                  </span>
+                  <span className="text-sm font-bold text-slate-100">
+                    {classifyResult.abnormality_score.toFixed(2)}
+                  </span>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-slate-400">
+                    <span>Abnormality Score</span>
+                    <span>{scorePct}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        isAbnormal ? 'bg-rose-500' : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, scorePct))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <p className="rounded-lg bg-slate-950/70 p-2 text-[11px] leading-relaxed text-slate-400">
+                  General musculoskeletal abnormality model (MURA v1.1). Does not specifically
+                  identify tumors or confirm a diagnosis.
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* Manual selection card */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <Crosshair className="h-3.5 w-3.5 text-amber-400" />
+              3. Manual Region Confirm
+            </h2>
+
+            <p className="text-[11px] text-slate-400">
+              Draw a box on the <span className="text-slate-200">Original</span> tab to highlight
+              the suspected area on the 2.5D bone mesh.
+            </p>
+
+            {manualRegion && (
+              <div className="mt-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                Box: ({manualRegion.x}, {manualRegion.y}) — {manualRegion.width}×
+                {manualRegion.height} px
               </div>
             )}
 
-            {/* Model Actions */}
-            <div className="flex items-center gap-2">
-              {result && (
-                <>
-                  <a
-                    href={`${API_BASE}/api/download/stl`}
-                    download="reconstructed_3d_hand.stl"
-                    className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition shadow-sm"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Download STL
-                  </a>
-                  <a
-                    href={`${API_BASE}/api/download/3mf`}
-                    download="reconstructed_3d_hand.3mf"
-                    className="flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-900 px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-gray-800 transition"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    3MF
-                  </a>
-                </>
-              )}
+            <label className="mt-3 flex items-center gap-2 text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={simulateDeformation}
+                onChange={(e) => setSimulateDeformation(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-950"
+              />
+              Simulate local bump (demo only)
+            </label>
 
+            <div className="mt-3 flex gap-2">
               <button
-                onClick={() => setShowCaliper(!showCaliper)}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition border flex items-center gap-1.5 ${
-                  showCaliper ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-sm' : 'bg-gray-900 text-gray-300 border-gray-800 hover:bg-gray-800'
-                }`}
+                type="button"
+                disabled={!manualRegion || !reconstructResult || Boolean(busyStep)}
+                onClick={() => void handleApplyManualHighlight()}
+                className="flex-1 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <Crosshair className="h-3.5 w-3.5" />
-                1mm Caliper
+                Highlight in 3D
+              </button>
+              <button
+                type="button"
+                disabled={!manualRegion || Boolean(busyStep)}
+                onClick={() => setManualRegion(null)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Clear
               </button>
             </div>
-          </div>
+          </section>
 
-          {/* Central 3D Canvas */}
-          <div className="flex-1 relative p-4">
-            <Viewer3D
-              objString={result?.obj || null}
-              showCaliper={showCaliper}
-              caliperData={result?.caliper_accuracy as CaliperData | undefined}
-            />
-          </div>
+          {/* Segmentation controls */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <Layers className="h-3.5 w-3.5 text-sky-400" />
+              Segmentation Settings
+            </h2>
 
-          {/* Bottom Diagnostic & Slicer Report Drawer */}
-          {result && (
-            <div className="h-56 border-t border-gray-800/80 bg-gray-950/90 flex flex-col">
-              {/* Tab Selector */}
-              <div className="flex items-center border-b border-gray-800 px-6 gap-6 text-xs font-medium">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['otsu', 'adaptive', 'manual'] as const).map((m) => (
                 <button
-                  onClick={() => setActiveTab('caliper')}
-                  className={`py-2.5 border-b-2 transition ${
-                    activeTab === 'caliper' ? 'border-emerald-400 text-emerald-300 font-semibold' : 'border-transparent text-gray-400 hover:text-gray-200'
+                  key={m}
+                  type="button"
+                  onClick={() => setSegMethod(m)}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium capitalize transition ${
+                    segMethod === m
+                      ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                      : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  1. 1mm Tolerance Caliper Audit
+                  {m}
                 </button>
-                <button
-                  onClick={() => setActiveTab('diagnostics')}
-                  className={`py-2.5 border-b-2 transition ${
-                    activeTab === 'diagnostics' ? 'border-emerald-400 text-emerald-300 font-semibold' : 'border-transparent text-gray-400 hover:text-gray-200'
-                  }`}
-                >
-                  2. Step-by-Step Diagnostic Overlays
-                </button>
+              ))}
+            </div>
+
+            {segMethod === 'manual' && (
+              <div className="mt-2.5">
+                <div className="flex justify-between text-[11px] text-slate-400">
+                  <span>Threshold</span>
+                  <span>{manualThreshold}</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={240}
+                  value={manualThreshold}
+                  onChange={(e) => setManualThreshold(Number(e.target.value))}
+                  className="mt-1 w-full accent-sky-400"
+                />
               </div>
+            )}
 
-              {/* Tab Contents */}
-              <div className="flex-1 overflow-y-auto p-5">
-                {activeTab === 'caliper' && (
-                  <div className="grid grid-cols-4 gap-4">
-                    {/* Width Card */}
-                    <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-3.5">
-                      <span className="text-[11px] text-gray-400 uppercase tracking-wider font-semibold">Wrist Width (X-axis)</span>
-                      <div className="mt-1 flex items-baseline justify-between">
-                        <span className="text-xl font-bold font-mono text-white">{result.caliper_accuracy.mesh_width_mm.toFixed(2)} mm</span>
-                        <span className="text-xs text-gray-400">Target: {result.caliper_accuracy.target_width_mm.toFixed(1)} mm</span>
-                      </div>
-                      <div className="mt-2 text-xs text-emerald-400 font-medium">
-                        Absolute Error: {result.caliper_accuracy.width_error_mm.toFixed(2)} mm (&lt; 1 mm)
-                      </div>
-                    </div>
+            <button
+              type="button"
+              disabled={!selectedFile || Boolean(busyStep)}
+              onClick={() => void handleRerunSegmentation()}
+              className="mt-3 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Re-run Segmentation & 2.5D Mesh
+            </button>
+          </section>
+        </aside>
 
-                    {/* Depth Card */}
-                    <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-3.5">
-                      <span className="text-[11px] text-gray-400 uppercase tracking-wider font-semibold">Wrist Depth (Y-axis)</span>
-                      <div className="mt-1 flex items-baseline justify-between">
-                        <span className="text-xl font-bold font-mono text-white">{result.caliper_accuracy.mesh_depth_mm.toFixed(2)} mm</span>
-                        <span className="text-xs text-gray-400">Target: {result.caliper_accuracy.target_depth_mm.toFixed(1)} mm</span>
-                      </div>
-                      <div className="mt-2 text-xs text-emerald-400 font-medium">
-                        Absolute Error: {result.caliper_accuracy.depth_error_mm.toFixed(2)} mm (&lt; 0.1 mm)
-                      </div>
-                    </div>
-
-                    {/* Mesh Geometry Card */}
-                    <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-3.5">
-                      <span className="text-[11px] text-gray-400 uppercase tracking-wider font-semibold">Solid Mesh Geometry</span>
-                      <div className="mt-1 text-sm text-gray-200 space-y-0.5">
-                        <div>Vertices: <strong className="text-white font-mono">{result.mesh_statistics.vertex_count.toLocaleString()}</strong></div>
-                        <div>Triangles: <strong className="text-white font-mono">{result.mesh_statistics.triangle_count.toLocaleString()}</strong></div>
-                        <div className="text-emerald-400 text-xs font-semibold">Watertight: Verified (0 non-manifold edges)</div>
-                      </div>
-                    </div>
-
-                    {/* Scale Bounding Box */}
-                    <div className="rounded-xl border border-gray-800 bg-gray-900/60 p-3.5">
-                      <span className="text-[11px] text-gray-400 uppercase tracking-wider font-semibold">Physical Bounding Box</span>
-                      <div className="mt-1 text-xs text-gray-300 font-mono space-y-0.5">
-                        <div>W: {result.mesh_statistics.bounding_box_mm[0].toFixed(1)} mm</div>
-                        <div>D: {result.mesh_statistics.bounding_box_mm[1].toFixed(1)} mm</div>
-                        <div>H: {result.mesh_statistics.bounding_box_mm[2].toFixed(1)} mm</div>
-                      </div>
-                      <div className="mt-1 text-[11px] text-gray-400">Flush Cut Base at Z = 0.0 mm</div>
-                    </div>
-                  </div>
-                )}
-
-                {activeTab === 'diagnostics' && (
-                  <div className="grid grid-cols-6 gap-3">
-                    {/* AP Caliper */}
-                    {result.diagnostic_images.ap_caliper_overlay && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.ap_caliper_overlay!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.ap_caliper_overlay} alt="AP Caliper" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 1: AP Caliper</span>
-                      </div>
-                    )}
-                    {/* LAT Caliper */}
-                    {result.diagnostic_images.lat_caliper_overlay && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.lat_caliper_overlay!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.lat_caliper_overlay} alt="LAT Caliper" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 1: LAT Caliper</span>
-                      </div>
-                    )}
-                    {/* AP Contour */}
-                    {result.diagnostic_images.ap_contour_overlay && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.ap_contour_overlay!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.ap_contour_overlay} alt="AP Contour" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 2: AP Contour</span>
-                      </div>
-                    )}
-                    {/* LAT Contour */}
-                    {result.diagnostic_images.lat_contour_overlay && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.lat_contour_overlay!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.lat_contour_overlay} alt="LAT Contour" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 2: LAT Contour</span>
-                      </div>
-                    )}
-                    {/* Metric Profile Chart */}
-                    {result.diagnostic_images.metric_profile_plot && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.metric_profile_plot!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.metric_profile_plot} alt="Metric Profile" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 2: Metric Ribs</span>
-                      </div>
-                    )}
-                    {/* QC Sheet */}
-                    {result.diagnostic_images.qc_printability_sheet && (
-                      <div
-                        onClick={() => setActiveModalImage(result.diagnostic_images.qc_printability_sheet!)}
-                        className="cursor-pointer rounded-lg border border-gray-800 bg-gray-900 p-1.5 hover:border-emerald-500 transition group text-center"
-                      >
-                        <img src={result.diagnostic_images.qc_printability_sheet} alt="QC Sheet" className="h-24 w-full object-contain rounded" />
-                        <span className="text-[10px] text-gray-400 group-hover:text-emerald-300 mt-1 block">Step 4: QC Audit</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+        {/* Main workspace */}
+        <div className="flex flex-col gap-4 lg:col-span-9">
+          {errorMsg && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-4 py-2.5 text-xs text-rose-200">
+              {errorMsg}
             </div>
           )}
-        </main>
-      </div>
+          {infoMsg && !errorMsg && (
+            <div className="rounded-xl border border-sky-500/30 bg-sky-950/40 px-4 py-2 text-xs text-sky-200">
+              {infoMsg}
+            </div>
+          )}
 
-      {/* Full-Screen Image Lightbox Modal */}
-      {activeModalImage && (
-        <div
-          onClick={() => setActiveModalImage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-8 cursor-pointer"
-        >
-          <div className="relative max-h-full max-w-4xl rounded-2xl overflow-hidden border border-gray-700 bg-gray-900 shadow-2xl">
-            <img src={activeModalImage} alt="Enlarged Diagnostic View" className="max-h-[85vh] w-auto object-contain" />
-            <div className="absolute top-3 right-3 rounded-full bg-black/60 px-3 py-1 text-xs text-white">Click anywhere to close</div>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            {/* 2D Radiograph & Overlay Panel */}
+            <section className="flex flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70 xl:col-span-5">
+              <div className="flex flex-wrap gap-1 border-b border-slate-800 bg-slate-950/70 p-2">
+                {(
+                  [
+                    { id: 'original', label: 'Original' },
+                    { id: 'gradcam', label: 'Grad-CAM' },
+                    { id: 'segmented', label: 'Segmented' },
+                    { id: 'depth', label: 'Depth Map' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      activeTab === tab.id
+                        ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-500/40'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-1 flex-col items-center justify-center p-4">
+                {activeTab === 'original' &&
+                  (originalDisplayUrl ? (
+                    <XrayRegionSelector
+                      imageUrl={originalDisplayUrl}
+                      selection={manualRegion}
+                      onSelectionChange={setManualRegion}
+                      interactive={Boolean(reconstructResult || classifyResult)}
+                    />
+                  ) : (
+                    <EmptyState text="Upload a hand X-ray image to begin." />
+                  ))}
+
+                {activeTab === 'gradcam' &&
+                  (gradcamUrl ? (
+                    <div className="flex flex-col items-center">
+                      <img
+                        src={gradcamUrl}
+                        alt="Grad-CAM Overlay"
+                        className="max-h-[380px] w-auto max-w-full rounded-lg border border-slate-700 object-contain"
+                      />
+                      <p className="mt-2 max-w-xs text-center text-[11px] text-slate-400">
+                        Heatmap shows regions influencing the model prediction —{' '}
+                        <span className="text-amber-300">not</span> a confirmed tumor location.
+                      </p>
+                    </div>
+                  ) : (
+                    <EmptyState text="Grad-CAM overlay will appear after analysis." />
+                  ))}
+
+                {activeTab === 'segmented' &&
+                  (segImageUrl ? (
+                    <div className="flex w-full flex-col items-center">
+                      <div className="mb-2 flex gap-1">
+                        {(['segmented', 'transparent', 'contours', 'mask'] as const).map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => setSegVariant(v)}
+                            className={`rounded px-2 py-0.5 text-[11px] capitalize ${
+                              segVariant === v
+                                ? 'bg-slate-700 text-slate-100'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {v}
+                          </button>
+                        ))}
+                      </div>
+                      <div
+                        className={`rounded-lg border border-slate-700 p-1 ${
+                          segVariant === 'transparent'
+                            ? 'bg-[radial-gradient(#334155_1px,transparent_1px)] [background-size:12px_12px] bg-slate-900'
+                            : 'bg-black'
+                        }`}
+                      >
+                        <img
+                          src={segImageUrl}
+                          alt="Segmented Bones"
+                          className="max-h-[350px] w-auto max-w-full rounded object-contain"
+                        />
+                      </div>
+                      {segmentResult && (
+                        <p className="mt-2 text-center text-[11px] text-slate-400">
+                          {segmentResult.contours_kept} contours •{' '}
+                          {segmentResult.bone_coverage_percent}% bone coverage (
+                          {segmentResult.method})
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <EmptyState text="Segmented bone image will appear after analysis." />
+                  ))}
+
+                {activeTab === 'depth' &&
+                  (depthMapUrl ? (
+                    <div className="flex flex-col items-center">
+                      <img
+                        src={depthMapUrl}
+                        alt="Estimated Depth Map"
+                        className="max-h-[380px] w-auto max-w-full rounded-lg border border-slate-700 object-contain"
+                      />
+                      <p className="mt-2 max-w-xs text-center text-[11px] text-slate-400">
+                        Approximate distance-transform depth profile derived from the 2D bone mask.
+                      </p>
+                    </div>
+                  ) : (
+                    <EmptyState text="Estimated depth map will appear after reconstruction." />
+                  ))}
+              </div>
+            </section>
+
+            {/* Interactive 3D Viewer Panel */}
+            <section className="xl:col-span-7">
+              <BoneViewer3D
+                modelUrl={modelGlbUrl}
+                objUrl={modelObjUrl}
+                showHighlight={showHighlight}
+                hasHighlightData={Boolean(reconstructResult?.highlight_info.highlighted)}
+                simulatedDeformation={Boolean(
+                  reconstructResult?.highlight_info.simulated_deformation_applied,
+                )}
+                onToggleHighlight={() => setShowHighlight((h) => !h)}
+                meshStats={reconstructResult?.mesh_stats ?? null}
+              />
+            </section>
           </div>
         </div>
-      )}
+      </main>
+    </div>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return (
+    <div className="flex min-h-[260px] items-center justify-center px-4 text-center text-xs text-slate-500">
+      {text}
     </div>
   );
 }
