@@ -8,6 +8,7 @@ opencv-python-headless
 trimesh
 torch
 torchvision
+transformers
 
 # Legacy dependencies retained only for the previous mannequin pipeline (wrist_reconstruction/)
 scikit-image

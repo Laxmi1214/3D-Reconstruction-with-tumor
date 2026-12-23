@@ -6,7 +6,7 @@ import {
   CheckCircle2,
   Crosshair,
   FileImage,
-  Layers,
+  // Layers,
   Loader2,
   Sparkles,
   Upload,
@@ -41,8 +41,8 @@ export default function App() {
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ViewTab>('original');
-  const [segMethod, setSegMethod] = useState<'otsu' | 'adaptive' | 'manual'>('otsu');
-  const [manualThreshold, setManualThreshold] = useState(127);
+  const [segMethod /* , setSegMethod */] = useState<'otsu' | 'adaptive' | 'manual'>('otsu');
+  const [manualThreshold /* , setManualThreshold */] = useState(127);
   const [segVariant, setSegVariant] = useState<SegVariant>('segmented');
 
   const [classifyResult, setClassifyResult] = useState<ClassifyResponse | null>(null);
@@ -174,42 +174,42 @@ export default function App() {
     }
   };
 
-  const handleRerunSegmentation = async () => {
-    const activeFileId = classifyResult?.file_id ?? segmentResult?.file_id;
-    if (!selectedFile && !activeFileId) return;
-    setErrorMsg(null);
-    setInfoMsg(null);
-    try {
-      setBusyStep('Re-running bone segmentation...');
-      const seg = await segmentXray({
-        file: activeFileId ? undefined : selectedFile ?? undefined,
-        fileId: activeFileId,
-        method: segMethod,
-        manualThreshold,
-      });
-      setSegmentResult(seg);
-
-      setBusyStep('Rebuilding approximate 2.5D bone mesh...');
-      const rec = await reconstructBone({
-        fileId: seg.file_id,
-        region: manualRegion,
-        simulateDeformation,
-        exportFormat: 'glb',
-      });
-      setReconstructResult(rec);
-      setActiveTab('segmented');
-      setInfoMsg(`Segmentation updated (${seg.method}, coverage ${seg.bone_coverage_percent}%).`);
-    } catch (err: unknown) {
-      const msg =
-        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
-          ?.detail ||
-        (err as { message?: string })?.message ||
-        'Failed to re-run segmentation.';
-      setErrorMsg(msg);
-    } finally {
-      setBusyStep(null);
-    }
-  };
+  // const handleRerunSegmentation = async () => {
+  //   const activeFileId = classifyResult?.file_id ?? segmentResult?.file_id;
+  //   if (!selectedFile && !activeFileId) return;
+  //   setErrorMsg(null);
+  //   setInfoMsg(null);
+  //   try {
+  //     setBusyStep('Re-running bone segmentation...');
+  //     const seg = await segmentXray({
+  //       file: activeFileId ? undefined : selectedFile ?? undefined,
+  //       fileId: activeFileId,
+  //       method: segMethod,
+  //       manualThreshold,
+  //     });
+  //     setSegmentResult(seg);
+  //
+  //     setBusyStep('Rebuilding approximate 2.5D bone mesh...');
+  //     const rec = await reconstructBone({
+  //       fileId: seg.file_id,
+  //       region: manualRegion,
+  //       simulateDeformation,
+  //       exportFormat: 'glb',
+  //     });
+  //     setReconstructResult(rec);
+  //     setActiveTab('segmented');
+  //     setInfoMsg(`Segmentation updated (${seg.method}, coverage ${seg.bone_coverage_percent}%).`);
+  //   } catch (err: unknown) {
+  //     const msg =
+  //       (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+  //         ?.detail ||
+  //       (err as { message?: string })?.message ||
+  //       'Failed to re-run segmentation.';
+  //     setErrorMsg(msg);
+  //   } finally {
+  //     setBusyStep(null);
+  //   }
+  // };
 
   const originalDisplayUrl = toAbsoluteUrl(classifyResult?.original_url) ?? localPreviewUrl;
   const gradcamUrl = toAbsoluteUrl(classifyResult?.gradcam_overlay_url);
@@ -274,7 +274,7 @@ export default function App() {
               {backendOffline
                 ? 'Backend Offline'
                 : health?.model_loaded
-                  ? `API Online • DenseNet-169 (${health.device.toUpperCase()})`
+                  ? `API Online • ViT-Base v3 (${health.device.toUpperCase()})`
                   : 'API Online (Model Loading...)'}
             </button>
           </div>
@@ -438,7 +438,7 @@ export default function App() {
             </div>
           </section>
 
-          {/* Segmentation controls */}
+          {/* Segmentation controls (commented out — uncomment when needed)
           <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
             <h2 className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
               <Layers className="h-3.5 w-3.5 text-sky-400" />
@@ -488,6 +488,7 @@ export default function App() {
               Re-run Segmentation & 2.5D Mesh
             </button>
           </section>
+          */}
         </aside>
 
         {/* Main workspace */}
