@@ -96,9 +96,9 @@ export async function reconstructBone(params: {
   } else if (params.file) {
     form.append('file', params.file);
   }
-  form.append('depth_scale', String(params.depthScale ?? 0.1));
-  form.append('max_grid_size', String(params.maxGridSize ?? 200));
-  form.append('smooth_iterations', String(params.smoothIterations ?? 3));
+  form.append('depth_scale', String(params.depthScale ?? 0.068));
+  form.append('max_grid_size', String(params.maxGridSize ?? 260));
+  form.append('smooth_iterations', String(params.smoothIterations ?? 2));
   form.append('export_format', params.exportFormat ?? 'glb');
   form.append('use_manual_annotation', 'true');
   form.append('auto_highlight', 'true');

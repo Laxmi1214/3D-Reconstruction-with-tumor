@@ -294,9 +294,9 @@ async def segment_xray(
 async def reconstruct_bone_25d(
     file: Optional[UploadFile] = File(None),
     file_id: Optional[str] = Form(None),
-    depth_scale: float = Form(0.10),
-    max_grid_size: int = Form(200),
-    smooth_iterations: int = Form(3),
+    depth_scale: float = Form(0.068),
+    max_grid_size: int = Form(260),
+    smooth_iterations: int = Form(2),
     export_format: str = Form("glb"),
     use_manual_annotation: bool = Form(True),
     auto_highlight: bool = Form(True),

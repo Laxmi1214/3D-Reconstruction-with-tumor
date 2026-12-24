@@ -1,10 +1,14 @@
 """
-Approximate depth map estimation from a binary bone mask (Phase 5).
+Approximate depth map estimation from a binary bone mask.
 
 Method:
-    Uses the Euclidean distance transform (`cv2.distanceTransform`) on the
-    segmented bone mask combined with a square-root (rounded/elliptical)
-    profile so bone shafts appear smoothly rounded rather than sharp ridges.
+    Uses the Euclidean distance transform (`cv2.distanceTransform`) with a
+    percentile-clamped tubular profile so thin finger shafts stay rounded and
+    consistent alongside wider metacarpals and tumor masses (instead of making
+    the wrist overly thick and fingers razor-thin).
+
+    Optionally blends a subtle fraction of original X-ray bone brightness
+    relief so joint ridges and calcified tumor textures appear crisper.
 
 Limitation:
     A single 2D X-ray cannot provide true anatomical depth or 3D cross-sections.
@@ -13,7 +17,7 @@ Limitation:
 """
 
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -21,14 +25,11 @@ import numpy as np
 
 def compute_bone_depth_map(
     bone_mask: np.ndarray,
-    smooth_sigma: float = 1.5,
+    smooth_sigma: float = 1.2,
+    original_gray: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, float]:
     """
     Compute a normalized [0.0, 1.0] approximate depth map from a binary bone mask.
-
-    Args:
-        bone_mask: 2D uint8 array (0 = background, >0 = bone).
-        smooth_sigma: Gaussian smoothing sigma to soften contour transitions.
 
     Returns:
         (depth_map_float32, max_distance_px)
@@ -47,14 +48,40 @@ def compute_bone_depth_map(
     if max_dist <= 1e-6:
         return np.zeros_like(dist, dtype=np.float32), 0.0
 
-    # Normalize to [0, 1] and apply sqrt for a rounded cylindrical bone profile
-    norm_dist = np.clip(dist / max_dist, 0.0, 1.0)
-    rounded_depth = np.sqrt(norm_dist)
+    # Percentile reference keeps wrist from overshadowing slender finger bones
+    nonzero_dist = dist[binary > 0]
+    ref_dist = float(np.percentile(nonzero_dist, 92))
+    ref_dist = max(ref_dist, max_dist * 0.45)
+
+    norm_dist = np.clip(dist / ref_dist, 0.0, 1.0)
+    # Smooth rounded tubular bone cross-section
+    rounded_depth = np.power(norm_dist, 0.56).astype(np.float32)
+
+    # Blend subtle X-ray intensity relief for joint & tumor surface definition
+    if original_gray is not None:
+        gray = original_gray
+        if gray.shape[:2] != bone_mask.shape[:2]:
+            gray = cv2.resize(
+                gray, (bone_mask.shape[1], bone_mask.shape[0]), interpolation=cv2.INTER_LINEAR
+            )
+        gf = gray.astype(np.float32)
+        bone_vals = gf[binary > 0]
+        if bone_vals.size > 0:
+            lo = float(np.percentile(bone_vals, 5))
+            hi = float(np.percentile(bone_vals, 98))
+            if hi > lo + 1e-3:
+                relief = np.clip((gf - lo) / (hi - lo), 0.0, 1.0)
+                # Keep surface predominantly driven by distance transform
+                rounded_depth = rounded_depth * (0.86 + 0.14 * relief)
 
     if smooth_sigma > 0:
         rounded_depth = cv2.GaussianBlur(rounded_depth, (0, 0), sigmaX=smooth_sigma)
-        # Re-mask so background stays strictly at zero
         rounded_depth *= binary.astype(np.float32)
+
+    # Ensure strictly normalized [0, 1] inside bone mask
+    peak = float(rounded_depth.max())
+    if peak > 1e-6:
+        rounded_depth = np.clip(rounded_depth / peak, 0.0, 1.0)
 
     return rounded_depth.astype(np.float32), max_dist
 

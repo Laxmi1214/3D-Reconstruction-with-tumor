@@ -130,9 +130,9 @@ def _build_double_sided_bone_mesh(
 def generate_bone_mesh_from_mask(
     mask_path: Path,
     file_id: str,
-    depth_scale: float = 0.10,
-    max_grid_size: int = 200,
-    smooth_iterations: int = 3,
+    depth_scale: float = 0.068,
+    max_grid_size: int = 260,
+    smooth_iterations: int = 2,
     export_format: str = "glb",
     highlight_region_px: Optional[Dict[str, int]] = None,
     simulate_deformation: bool = False,
@@ -160,7 +160,14 @@ def generate_bone_mesh_from_mask(
     orig_h, orig_w = mask_full.shape[:2]
 
     # Step 1: Compute full-resolution approximate depth map & save preview
-    depth_full, max_dist_px = compute_bone_depth_map(mask_full, smooth_sigma=1.5)
+    orig_gray = None
+    if original_image_path is not None and original_image_path.exists():
+        orig_gray = cv2.imread(str(original_image_path), cv2.IMREAD_GRAYSCALE)
+    depth_full, max_dist_px = compute_bone_depth_map(
+        mask_full,
+        smooth_sigma=1.2,
+        original_gray=orig_gray,
+    )
     item_dir = output_dir / file_id
     item_dir.mkdir(parents=True, exist_ok=True)
     depth_preview_path = item_dir / "depth_map.png"
@@ -216,7 +223,7 @@ def generate_bone_mesh_from_mask(
     )
 
     if smooth_iterations > 0 and len(mesh.faces) > 0:
-        trimesh.smoothing.filter_laplacian(mesh, lamb=0.45, iterations=smooth_iterations)
+        trimesh.smoothing.filter_laplacian(mesh, lamb=0.35, iterations=smooth_iterations)
         # Re-apply colors after smoothing to ensure they remain intact
         mesh.visual.vertex_colors = vertex_colors
 
