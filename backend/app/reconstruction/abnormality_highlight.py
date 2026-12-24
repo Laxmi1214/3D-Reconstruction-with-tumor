@@ -45,131 +45,87 @@ def load_saved_manual_annotation(annotation_path: Path) -> Optional[Dict[str, An
 def propose_auto_region_from_attention(
     bone_mask_path: Path,
     gradcam_heatmap_path: Path,
-    min_area_px: int = 120,
+    min_area_px: int = 80,
     original_image_path: Optional[Path] = None,
 ) -> Optional[Dict[str, int]]:
     """
-    Automatically propose the main suspected mass/bulge region on a hand X-ray.
+    Automatically propose the primary suspected abnormal region directly from
+    the saved Grad-CAM / ViT attention heatmap intersected with the bone mask.
 
-    Combines:
-      1. Local bone thickness / bulge (`cv2.distanceTransform` inside the finger/MCP
-         zone, where normal finger shafts are thin and focal masses bulge outward).
-      2. Local calcification / texture irregularity (local grayscale std deviation).
-      3. ViT attention map as a gentle prior (falls back cleanly if unavailable).
+    Works on any hand X-ray location (fingers, thumb, palm, or wrist) without
+    hardcoded anatomical zone assumptions, keeping the Highlighted tab aligned
+    with the Grad-CAM tab.
 
-    Returns:
-        {"x": int, "y": int, "width": int, "height": int} or None if no region found.
+    Selection rule:
+        1. Extract normalized [0, 1] heat intensity from `gradcam_heatmap.png`.
+        2. Intersect with `bone_mask.png` so only visible bone/mass pixels count.
+        3. Find connected hot regions (`>= frac * max_heat`) and pick the region
+           with the highest total attention energy (`sum(attn_score)`), so large
+           strongly-attended masses beat small isolated dots.
+        4. Return its bounding box with light padding so the full mass is covered.
 
     Note:
-        This is an automated proposal to help doctors locate the primary mass faster —
-        NOT a confirmed tumor segmentation. Users can always draw a manual box on the
-        Original tab to override it precisely.
+        This is an attention-based proposal, NOT confirmed tumor segmentation.
+        Users can always draw a manual box on the Original tab to override it.
     """
-    if not bone_mask_path.exists():
+    del original_image_path  # Kept optional for backward-compatible signature
+
+    if not bone_mask_path.exists() or not gradcam_heatmap_path.exists():
         return None
 
     mask = cv2.imread(str(bone_mask_path), cv2.IMREAD_GRAYSCALE)
-    if mask is None:
+    heatmap_bgr = cv2.imread(str(gradcam_heatmap_path), cv2.IMREAD_COLOR)
+    if mask is None or heatmap_bgr is None:
         return None
 
     h, w = mask.shape[:2]
-    bone = (mask > 0).astype(np.uint8)
-    if not np.any(bone):
-        return None
-
-    # Primary detector: bone bulge + texture irregularity in the fingers/MCP zone
-    # (excludes the bottom wrist/forearm where radius & ulna are naturally wide)
-    if original_image_path is not None and original_image_path.exists():
-        with Image.open(original_image_path) as img:
-            gray = np.array(ImageOps.exif_transpose(img).convert("L"), dtype=np.uint8)
-        if gray.shape[:2] != (h, w):
-            gray = cv2.resize(gray, (w, h), interpolation=cv2.INTER_LINEAR)
-
-        dist = cv2.distanceTransform(bone, cv2.DIST_L2, 5).astype(np.float32)
-
-        gf = gray.astype(np.float32)
-        mean = cv2.blur(gf, (13, 13))
-        sq_mean = cv2.blur(gf * gf, (13, 13))
-        local_std = np.sqrt(np.maximum(0.0, sq_mean - mean * mean))
-
-        zone = (bone > 0).copy()
-        zone[: int(h * 0.05), :] = False
-        zone[int(h * 0.56) :, :] = False
-
-        if np.any(zone):
-            d_z = dist * zone.astype(np.float32)
-            s_z = local_std * zone.astype(np.float32)
-            dmax = float(d_z.max())
-            smax = float(s_z.max())
-
-            if dmax > 1e-4:
-                score = (
-                    0.65 * (d_z / (dmax + 1e-6))
-                    + 0.35 * (s_z / (smax + 1e-6))
-                ) * zone.astype(np.float32)
-                score = cv2.GaussianBlur(score, (0, 0), sigmaX=4.0) * zone.astype(np.float32)
-
-                mx = float(score.max())
-                if mx > 0.15:
-                    # Locate peak core first
-                    core_mask = ((score >= mx * 0.72) & zone).astype(np.uint8) * 255
-                    core_cnts, _ = cv2.findContours(
-                        core_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-                    )
-                    if core_cnts:
-                        peak_cnt = max(core_cnts, key=cv2.contourArea)
-                        px, py, pbw, pbh = cv2.boundingRect(peak_cnt)
-                        # Expand gently to encompass the full bulging mass contour
-                        pad_x = max(14, int(pbw * 0.65))
-                        pad_y = max(14, int(pbh * 0.45))
-                        x1 = max(0, px - pad_x)
-                        y1 = max(0, py - pad_y)
-                        x2 = min(w, px + pbw + pad_x)
-                        y2 = min(h, py + pbh + pad_y)
-                        return {
-                            "x": int(x1),
-                            "y": int(y1),
-                            "width": int(x2 - x1),
-                            "height": int(y2 - y1),
-                        }
-
-    # Fallback: intersect ViT attention heatmap with bone mask
-    if not gradcam_heatmap_path.exists():
-        return None
-
-    heatmap_bgr = cv2.imread(str(gradcam_heatmap_path), cv2.IMREAD_COLOR)
-    if heatmap_bgr is None:
-        return None
     if heatmap_bgr.shape[:2] != (h, w):
         heatmap_bgr = cv2.resize(heatmap_bgr, (w, h), interpolation=cv2.INTER_LINEAR)
 
+    bone_bool = mask > 0
+    if not np.any(bone_bool):
+        return None
+
+    # Extract [0, 1] heat score from OpenCV JET colormap (blue=low, yellow/red=high)
     b = heatmap_bgr[:, :, 0].astype(np.float32)
     g = heatmap_bgr[:, :, 1].astype(np.float32)
     r = heatmap_bgr[:, :, 2].astype(np.float32)
     attn_score = np.clip((r - b + 0.35 * g) / 290.0, 0.0, 1.0)
 
-    bone_bool = mask > 0
+    # Intersect with segmented bone mask
     bone_attn = attn_score * bone_bool.astype(np.float32)
     max_val = float(bone_attn.max())
     if max_val <= 0.15:
         return None
 
-    for frac in (0.72, 0.58, 0.45):
+    # Prefer the hottest connected region with the highest total attention energy
+    for frac in (0.62, 0.50, 0.38):
         thresh = max_val * frac
         hot = ((bone_attn >= thresh) & bone_bool).astype(np.uint8) * 255
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
         hot = cv2.morphologyEx(hot, cv2.MORPH_CLOSE, kernel, iterations=2)
         contours, _ = cv2.findContours(hot, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         valid = [c for c in contours if cv2.contourArea(c) >= min_area_px]
         if valid:
-            largest = max(valid, key=cv2.contourArea)
-            x, y, bw, bh = cv2.boundingRect(largest)
-            pad = max(6, int(min(bw, bh) * 0.15))
-            x1 = max(0, x - pad)
-            y1 = max(0, y - pad)
-            x2 = min(w, x + bw + pad)
-            y2 = min(h, y + bh + pad)
-            return {"x": int(x1), "y": int(y1), "width": int(x2 - x1), "height": int(y2 - y1)}
+            def _energy(cnt: np.ndarray) -> float:
+                x, y, bw, bh = cv2.boundingRect(cnt)
+                roi_attn = bone_attn[y : y + bh, x : x + bw]
+                return float(roi_attn.sum())
+
+            best = max(valid, key=_energy)
+            x, y, bw, bh = cv2.boundingRect(best)
+            pad_x = max(10, int(bw * 0.22))
+            pad_y = max(10, int(bh * 0.22))
+            x1 = max(0, x - pad_x)
+            y1 = max(0, y - pad_y)
+            x2 = min(w, x + bw + pad_x)
+            y2 = min(h, y + bh + pad_y)
+            return {
+                "x": int(x1),
+                "y": int(y1),
+                "width": int(x2 - x1),
+                "height": int(y2 - y1),
+            }
 
     return None
 

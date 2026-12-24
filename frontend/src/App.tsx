@@ -630,7 +630,7 @@ export default function App() {
                       )}
                       <p className="mt-1.5 max-w-xs text-center text-[10px] text-slate-400">
                         {reconstructResult?.highlight_info.source === 'auto_attention_proposal'
-                          ? 'Auto-detected primary mass region from bone bulge & texture. '
+                          ? 'Auto-highlighted using Grad-CAM attention as reference on the bone mask. '
                           : 'Color overlay covers only segmented bone/mass pixels inside your manual selection. '}
                         Breadth is estimated from the 2.5D depth profile (not DICOM-calibrated mm).
                       </p>
