@@ -128,7 +128,7 @@ export default function App() {
         const m = rec.highlight_info.measurements;
         setInfoMsg(
           m
-            ? `Analysis complete. Auto-highlighted region — Length: ${m.length_px} px, Width: ${m.width_px} px, Est. Breadth: ~${m.breadth_est_px} px. You can adjust it manually on the Original tab.`
+            ? `Analysis complete. Auto-highlighted region — Length: ${m.length_mm} mm, Width: ${m.width_mm} mm, Est. Breadth: ~${m.breadth_est_mm} mm. You can adjust it manually on the Original tab.`
             : 'Analysis complete. Auto-highlighted suspected region shown in color.',
         );
       } else {
@@ -173,7 +173,7 @@ export default function App() {
       const m = rec.highlight_info.measurements;
       setInfoMsg(
         rec.highlight_info.highlighted && m
-          ? `Highlighted ${rec.highlight_info.highlighted_vertex_count} vertices — Length: ${m.length_px} px, Width: ${m.width_px} px, Est. Breadth: ~${m.breadth_est_px} px.`
+          ? `Highlighted ${rec.highlight_info.highlighted_vertex_count} vertices — Length: ${m.length_mm} mm, Width: ${m.width_mm} mm, Est. Breadth: ~${m.breadth_est_mm} mm.`
           : 'No bone vertices fell inside the selected box. Try drawing over a bone region.',
       );
     } catch (err: unknown) {
@@ -478,24 +478,24 @@ export default function App() {
                   <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
                     <div className="text-[10px] text-slate-400">Length</div>
                     <div className="text-xs font-bold text-slate-100">
-                      {measurements.length_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                      {measurements.length_mm} <span className="text-[10px] font-normal text-slate-400">mm</span>
                     </div>
                   </div>
                   <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
                     <div className="text-[10px] text-slate-400">Width</div>
                     <div className="text-xs font-bold text-slate-100">
-                      {measurements.width_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                      {measurements.width_mm} <span className="text-[10px] font-normal text-slate-400">mm</span>
                     </div>
                   </div>
                   <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
                     <div className="text-[10px] text-slate-400">Breadth</div>
                     <div className="text-xs font-bold text-slate-100">
-                      ~{measurements.breadth_est_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                      ~{measurements.breadth_est_mm} <span className="text-[10px] font-normal text-slate-400">mm</span>
                     </div>
                   </div>
                 </div>
                 <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
-                  Area: {measurements.area_px2.toLocaleString()} px² • Estimated from 2D mask &amp; 2.5D depth (not calibrated mm).
+                  Area: {measurements.area_mm2.toLocaleString()} mm² • Approx. mm (180 mm hand ref, not DICOM-calibrated).
                 </p>
               </div>
             )}
@@ -619,13 +619,13 @@ export default function App() {
                       {measurements && (
                         <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
                           <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
-                            Length: <strong>{measurements.length_px} px</strong>
+                            Length: <strong>{measurements.length_mm} mm</strong>
                           </span>
                           <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
-                            Width: <strong>{measurements.width_px} px</strong>
+                            Width: <strong>{measurements.width_mm} mm</strong>
                           </span>
                           <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
-                            Breadth (est.): <strong>~{measurements.breadth_est_px} px</strong>
+                            Breadth (est.): <strong>~{measurements.breadth_est_mm} mm</strong>
                           </span>
                         </div>
                       )}

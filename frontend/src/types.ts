@@ -70,6 +70,11 @@ export interface RegionMeasurements {
   width_px: number;
   breadth_est_px: number;
   area_px2: number;
+  length_mm: number;
+  width_mm: number;
+  breadth_est_mm: number;
+  area_mm2: number;
+  mm_per_px: number;
   unit: string;
   note?: string;
 }

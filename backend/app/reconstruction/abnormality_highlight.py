@@ -177,6 +177,7 @@ def propose_auto_region_from_attention(
 def compute_region_measurements(
     bone_mask: np.ndarray,
     region_px: Dict[str, int],
+    reference_hand_height_mm: float = 180.0,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """
     Isolate segmented bone/mass pixels inside `region_px` and compute approximate
@@ -202,7 +203,12 @@ def compute_region_measurements(
             "width_px": 0.0,
             "breadth_est_px": 0.0,
             "area_px2": 0,
-            "unit": "px",
+            "length_mm": 0.0,
+            "width_mm": 0.0,
+            "breadth_est_mm": 0.0,
+            "area_mm2": 0.0,
+            "mm_per_px": 0.0,
+            "unit": "mm",
             "note": "No segmented bone pixels found inside the selected region.",
         }
 
@@ -236,16 +242,26 @@ def compute_region_measurements(
     if width_px > 0:
         breadth_est_px = min(breadth_est_px, width_px)
 
+    # Approximate mm/px scale using the vertical span of the segmented hand bones
+    full_ys, _ = np.where(bone_mask > 0)
+    hand_span_px = float(full_ys.max() - full_ys.min() + 1) if full_ys.size > 0 else float(h)
+    mm_per_px = reference_hand_height_mm / max(1.0, hand_span_px)
+
     return sub_mask, {
         "length_px": round(length_px, 1),
         "width_px": round(width_px, 1),
         "breadth_est_px": round(breadth_est_px, 1),
         "area_px2": area_px,
+        "length_mm": round(length_px * mm_per_px, 1),
+        "width_mm": round(width_px * mm_per_px, 1),
+        "breadth_est_mm": round(breadth_est_px * mm_per_px, 1),
+        "area_mm2": round(area_px * mm_per_px * mm_per_px, 1),
+        "mm_per_px": round(mm_per_px, 4),
         "bbox_span_px": {"height": round(span_h, 1), "width": round(span_w, 1)},
-        "unit": "px",
+        "unit": "mm",
         "note": (
-            "Estimated from segmented 2D bone/mass pixels and symmetric 2.5D "
-            "distance-transform thickness (not DICOM-calibrated millimeters)."
+            f"Approximate mm estimated using a standard {reference_hand_height_mm:.0f} mm "
+            "hand-length reference (not DICOM-calibrated)."
         ),
     }
 
@@ -283,9 +299,9 @@ def save_highlighted_2d_overlay(
         tx = max(8, int(xs.min()))
         ty = max(24, int(ys.min()) - 10)
         label_text = (
-            f"L:{measurements['length_px']:.0f}  "
-            f"W:{measurements['width_px']:.0f}  "
-            f"B:~{measurements['breadth_est_px']:.0f} px"
+            f"L:{measurements['length_mm']:.1f}  "
+            f"W:{measurements['width_mm']:.1f}  "
+            f"B:~{measurements['breadth_est_mm']:.1f} mm"
         )
         (tw, th), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
         bg_x2 = min(overlay.shape[1] - 4, tx + tw + 10)
