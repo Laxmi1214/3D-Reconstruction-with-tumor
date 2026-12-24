@@ -35,6 +35,7 @@ import torch
 import torch.nn.functional as F
 from transformers import ViTForImageClassification, ViTImageProcessor
 
+from app.ai.anomaly_detector import combine_abnormality_scores, detect_radiodense_masses
 from app.config import (
     ABNORMAL_CLASS_INDEX,
     CLASSIFICATION_THRESHOLD,
@@ -161,19 +162,25 @@ class MuraClassifier:
         except Exception as exc:
             raise InferenceError(f"Inference failed: {exc}") from exc
 
-        abnormality_score = max(0.0, min(1.0, abnormality_score))
-        label = "abnormal" if abnormality_score >= self.threshold else "normal"
+        vit_score = max(0.0, min(1.0, abnormality_score))
+        mass_result = detect_radiodense_masses(image_path)
+        mass_score = float(mass_result["mass_anomaly_score"])
+        combined_score = combine_abnormality_scores(vit_score, mass_score)
+        label = "abnormal" if combined_score >= self.threshold else "normal"
 
         return {
             "classification": label,
-            "abnormality_score": round(abnormality_score, 4),
+            "abnormality_score": combined_score,
+            "vit_abnormality_score": round(vit_score, 4),
+            "mass_anomaly_score": round(mass_score, 4),
+            "detected_mass_regions": mass_result["detected_mass_regions"],
             "threshold": self.threshold,
             "model_name": self.model_name,
             "device": str(self.device),
             "gradcam_overlay_url": None,
             "disclaimer": (
-                "Proof-of-concept AI prediction trained on general musculoskeletal "
-                "abnormalities (MURA v1.1). Not a tumor detector or medical diagnosis."
+                "Proof-of-concept hybrid prediction (MURA v1.1 ViT-Base v3 + radiodense "
+                "mass/texture analysis). Not a clinical tumor detector or medical diagnosis."
             ),
         }
 
