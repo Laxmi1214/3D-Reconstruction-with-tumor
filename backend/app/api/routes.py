@@ -5,6 +5,7 @@ Phase 4 (traditional CV bone segmentation), and
 Phase 5 (approximate 2.5D bone reconstruction).
 """
 
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -26,7 +27,10 @@ from app.preprocessing.image_processing import (
     save_original_upload,
     validate_image_upload,
 )
-from app.reconstruction.abnormality_highlight import load_saved_manual_annotation
+from app.reconstruction.abnormality_highlight import (
+    load_saved_manual_annotation,
+    propose_auto_region_from_attention,
+)
 from app.reconstruction.mesh_generator import generate_bone_mesh_from_mask
 from app.segmentation.bone_segmentation import segment_bones
 
@@ -142,6 +146,21 @@ async def classify_xray(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Grad-CAM generation failed: {exc}") from exc
+
+    # Persist lightweight classification metadata so /reconstruct knows whether
+    # to propose an automatic attention-based highlight for abnormal cases.
+    cls_meta_dir = OUTPUTS_DIR / file_id
+    cls_meta_dir.mkdir(parents=True, exist_ok=True)
+    (cls_meta_dir / "classification.json").write_text(
+        json.dumps(
+            {
+                "classification": prediction["classification"],
+                "abnormality_score": prediction["abnormality_score"],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
     return {
         "status": "success",
@@ -280,6 +299,7 @@ async def reconstruct_bone_25d(
     smooth_iterations: int = Form(3),
     export_format: str = Form("glb"),
     use_manual_annotation: bool = Form(True),
+    auto_highlight: bool = Form(True),
     highlight_x: Optional[int] = Form(None),
     highlight_y: Optional[int] = Form(None),
     highlight_width: Optional[int] = Form(None),
@@ -323,8 +343,13 @@ async def reconstruct_bone_25d(
         if not mask_path.exists():
             seg_result = segment_bones(image_path=original_path, file_id=active_id)
 
-    # Determine optional manual highlight region (explicit form params win over saved JSON)
+    # Determine highlight region priority:
+    # 1) Explicit manual bounding box in request
+    # 2) Previously saved manual_annotation.json
+    # 3) Automatic attention-based proposal (only if auto_highlight=True and classified abnormal)
     highlight_region_px = None
+    highlight_source = "manual_user_selection"
+
     if all(v is not None for v in (highlight_x, highlight_y, highlight_width, highlight_height)):
         highlight_region_px = {
             "x": int(highlight_x),
@@ -337,6 +362,25 @@ async def reconstruct_bone_25d(
         if saved and "region_px" in saved:
             highlight_region_px = saved["region_px"]
 
+    if highlight_region_px is None and auto_highlight:
+        cls_meta_path = OUTPUTS_DIR / active_id / "classification.json"
+        is_abnormal = False
+        if cls_meta_path.exists():
+            try:
+                cls_meta = json.loads(cls_meta_path.read_text(encoding="utf-8"))
+                is_abnormal = cls_meta.get("classification") == "abnormal"
+            except Exception:
+                is_abnormal = False
+        if is_abnormal:
+            auto_box = propose_auto_region_from_attention(
+                bone_mask_path=mask_path,
+                gradcam_heatmap_path=OUTPUTS_DIR / active_id / "gradcam_heatmap.png",
+                original_image_path=original_path,
+            )
+            if auto_box is not None:
+                highlight_region_px = auto_box
+                highlight_source = "auto_attention_proposal"
+
     try:
         mesh_result = generate_bone_mesh_from_mask(
             mask_path=mask_path,
@@ -347,6 +391,8 @@ async def reconstruct_bone_25d(
             export_format=export_format,
             highlight_region_px=highlight_region_px,
             simulate_deformation=simulate_deformation,
+            original_image_path=original_path,
+            highlight_source=highlight_source,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

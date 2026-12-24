@@ -17,7 +17,11 @@ import numpy as np
 import trimesh
 
 from app.config import OUTPUTS_DIR
-from app.reconstruction.abnormality_highlight import apply_manual_highlight
+from app.reconstruction.abnormality_highlight import (
+    apply_manual_highlight,
+    compute_region_measurements,
+    save_highlighted_2d_overlay,
+)
 from app.reconstruction.depth_map import compute_bone_depth_map, save_depth_map_preview
 
 
@@ -133,6 +137,8 @@ def generate_bone_mesh_from_mask(
     highlight_region_px: Optional[Dict[str, int]] = None,
     simulate_deformation: bool = False,
     output_dir: Path = OUTPUTS_DIR,
+    original_image_path: Optional[Path] = None,
+    highlight_source: str = "manual_user_selection",
 ) -> Dict[str, Any]:
     """
     Generate an approximate 2.5D bone surface mesh (GLB and OBJ) from a binary
@@ -178,13 +184,28 @@ def generate_bone_mesh_from_mask(
         depth_scale=depth_scale,
     )
 
-    # Step 4: Apply optional manual abnormality highlight (and optional simulated bump)
+    # Step 4: Apply optional manual or auto-proposed abnormality highlight
     vertices, vertex_colors, highlight_info = apply_manual_highlight(
         vertices=vertices,
         vertex_pixel_coords=vertex_pixel_coords,
         region_px=highlight_region_px,
         simulate_deformation=simulate_deformation,
+        highlight_source=highlight_source,
     )
+
+    # Step 4b: Compute vertebrae-style 2D color overlay & Length/Width/Breadth estimates
+    if highlight_region_px is not None:
+        sub_mask, measurements = compute_region_measurements(mask_full, highlight_region_px)
+        highlight_info["measurements"] = measurements
+        if original_image_path is not None and original_image_path.exists():
+            overlay_path = item_dir / "highlighted_overlay.png"
+            save_highlighted_2d_overlay(
+                original_image_path=original_image_path,
+                sub_mask=sub_mask,
+                measurements=measurements,
+                output_path=overlay_path,
+            )
+            highlight_info["highlighted_overlay_url"] = f"/outputs/{file_id}/{overlay_path.name}"
 
     # Step 5: Assemble Trimesh object and apply basic Laplacian smoothing
     mesh = trimesh.Trimesh(

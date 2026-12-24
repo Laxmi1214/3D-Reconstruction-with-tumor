@@ -101,6 +101,7 @@ export async function reconstructBone(params: {
   form.append('smooth_iterations', String(params.smoothIterations ?? 3));
   form.append('export_format', params.exportFormat ?? 'glb');
   form.append('use_manual_annotation', 'true');
+  form.append('auto_highlight', 'true');
   form.append('simulate_deformation', String(params.simulateDeformation ?? false));
   if (params.region) {
     form.append('highlight_x', String(Math.round(params.region.x)));

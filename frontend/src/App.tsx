@@ -30,7 +30,7 @@ import type {
   SegmentResponse,
 } from './types';
 
-type ViewTab = 'original' | 'gradcam' | 'segmented' | 'depth';
+type ViewTab = 'original' | 'highlighted' | 'gradcam' | 'segmented' | 'depth';
 type SegVariant = 'segmented' | 'transparent' | 'contours' | 'mask';
 
 export default function App() {
@@ -123,7 +123,17 @@ export default function App() {
       });
       setReconstructResult(rec);
       setShowHighlight(true);
-      setInfoMsg('Analysis complete. You can rotate the 2.5D model or draw a region on the Original X-ray.');
+      if (rec.highlight_info.highlighted && rec.highlight_info.highlighted_overlay_url) {
+        setActiveTab('highlighted');
+        const m = rec.highlight_info.measurements;
+        setInfoMsg(
+          m
+            ? `Analysis complete. Auto-highlighted region — Length: ${m.length_px} px, Width: ${m.width_px} px, Est. Breadth: ~${m.breadth_est_px} px. You can adjust it manually on the Original tab.`
+            : 'Analysis complete. Auto-highlighted suspected region shown in color.',
+        );
+      } else {
+        setInfoMsg('Analysis complete. You can rotate the 2.5D model or draw a region on the Original X-ray.');
+      }
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
@@ -157,9 +167,13 @@ export default function App() {
       });
       setReconstructResult(rec);
       setShowHighlight(true);
+      if (rec.highlight_info.highlighted_overlay_url) {
+        setActiveTab('highlighted');
+      }
+      const m = rec.highlight_info.measurements;
       setInfoMsg(
-        rec.highlight_info.highlighted
-          ? `Highlighted ${rec.highlight_info.highlighted_vertex_count} bone vertices (manual selection).`
+        rec.highlight_info.highlighted && m
+          ? `Highlighted ${rec.highlight_info.highlighted_vertex_count} vertices — Length: ${m.length_px} px, Width: ${m.width_px} px, Est. Breadth: ~${m.breadth_est_px} px.`
           : 'No bone vertices fell inside the selected box. Try drawing over a bone region.',
       );
     } catch (err: unknown) {
@@ -213,6 +227,10 @@ export default function App() {
 
   const originalDisplayUrl = toAbsoluteUrl(classifyResult?.original_url) ?? localPreviewUrl;
   const gradcamUrl = toAbsoluteUrl(classifyResult?.gradcam_overlay_url);
+  const highlightedOverlayUrl = reconstructResult?.highlight_info.highlighted_overlay_url
+    ? `${toAbsoluteUrl(reconstructResult.highlight_info.highlighted_overlay_url)}?v=${reconstructResult.highlight_info.highlighted_vertex_count}-${reconstructResult.highlight_info.region_px?.x ?? 0}-${reconstructResult.highlight_info.region_px?.y ?? 0}`
+    : null;
+  const measurements = reconstructResult?.highlight_info.measurements ?? null;
   const depthMapUrl = toAbsoluteUrl(reconstructResult?.depth_map_url);
   const modelGlbUrl = reconstructResult
     ? `${toAbsoluteUrl(reconstructResult.glb_url)}?v=${reconstructResult.mesh_stats.vertex_count}-${reconstructResult.highlight_info.highlighted_vertex_count}-${reconstructResult.highlight_info.simulated_deformation_applied}`
@@ -436,6 +454,51 @@ export default function App() {
                 Clear
               </button>
             </div>
+
+            {measurements && reconstructResult?.highlight_info.highlighted && (
+              <div className="mt-3 rounded-lg border border-rose-500/35 bg-rose-950/35 p-2.5">
+                <div className="mb-2 flex items-center justify-between gap-1">
+                  <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-rose-200">
+                    <span className="inline-block h-2 w-2 rounded-full bg-rose-500" />
+                    Region Size (est.)
+                  </p>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                      reconstructResult.highlight_info.source === 'auto_attention_proposal'
+                        ? 'bg-sky-500/20 text-sky-200'
+                        : 'bg-amber-400/20 text-amber-200'
+                    }`}
+                  >
+                    {reconstructResult.highlight_info.source === 'auto_attention_proposal'
+                      ? 'Auto (AI)'
+                      : 'Manual'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
+                    <div className="text-[10px] text-slate-400">Length</div>
+                    <div className="text-xs font-bold text-slate-100">
+                      {measurements.length_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                    </div>
+                  </div>
+                  <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
+                    <div className="text-[10px] text-slate-400">Width</div>
+                    <div className="text-xs font-bold text-slate-100">
+                      {measurements.width_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                    </div>
+                  </div>
+                  <div className="rounded bg-slate-950/80 px-1.5 py-1.5">
+                    <div className="text-[10px] text-slate-400">Breadth</div>
+                    <div className="text-xs font-bold text-slate-100">
+                      ~{measurements.breadth_est_px} <span className="text-[10px] font-normal text-slate-400">px</span>
+                    </div>
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[10px] leading-snug text-slate-400">
+                  Area: {measurements.area_px2.toLocaleString()} px² • Estimated from 2D mask &amp; 2.5D depth (not calibrated mm).
+                </p>
+              </div>
+            )}
           </section>
 
           {/* Segmentation controls (commented out — uncomment when needed)
@@ -511,6 +574,7 @@ export default function App() {
                 {(
                   [
                     { id: 'original', label: 'Original' },
+                    { id: 'highlighted', label: 'Highlighted' },
                     { id: 'gradcam', label: 'Grad-CAM' },
                     { id: 'segmented', label: 'Segmented' },
                     { id: 'depth', label: 'Depth Map' },
@@ -542,6 +606,46 @@ export default function App() {
                     />
                   ) : (
                     <EmptyState text="Upload a hand X-ray image to begin." />
+                  ))}
+
+                {activeTab === 'highlighted' &&
+                  (highlightedOverlayUrl ? (
+                    <div className="flex flex-col items-center">
+                      <img
+                        src={highlightedOverlayUrl}
+                        alt="Color-Highlighted Abnormality Overlay"
+                        className="max-h-[380px] w-auto max-w-full rounded-lg border border-rose-500/40 object-contain"
+                      />
+                      {measurements && (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                          <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                            Length: <strong>{measurements.length_px} px</strong>
+                          </span>
+                          <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                            Width: <strong>{measurements.width_px} px</strong>
+                          </span>
+                          <span className="rounded-md border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                            Breadth (est.): <strong>~{measurements.breadth_est_px} px</strong>
+                          </span>
+                        </div>
+                      )}
+                      <p className="mt-1.5 max-w-xs text-center text-[10px] text-slate-400">
+                        {reconstructResult?.highlight_info.source === 'auto_attention_proposal'
+                          ? 'Auto-detected primary mass region from bone bulge & texture. '
+                          : 'Color overlay covers only segmented bone/mass pixels inside your manual selection. '}
+                        Breadth is estimated from the 2.5D depth profile (not DICOM-calibrated mm).
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('original')}
+                        className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-400/15 px-3 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-400/25"
+                      >
+                        <Crosshair className="h-3 w-3" />
+                        Refine Manually on Original X-ray
+                      </button>
+                    </div>
+                  ) : (
+                    <EmptyState text="Draw a box on the Original tab and click 'Highlight in 3D' to generate the color-coded overlay and dimensions." />
                   ))}
 
                 {activeTab === 'gradcam' &&

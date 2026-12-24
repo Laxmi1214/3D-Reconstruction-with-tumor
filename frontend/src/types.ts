@@ -65,6 +65,15 @@ export interface AnnotationResponse {
   preview_url: string;
 }
 
+export interface RegionMeasurements {
+  length_px: number;
+  width_px: number;
+  breadth_est_px: number;
+  area_px2: number;
+  unit: string;
+  note?: string;
+}
+
 export interface ReconstructResponse {
   status: string;
   file_id: string;
@@ -88,6 +97,8 @@ export interface ReconstructResponse {
     region_px: RegionPx | null;
     highlighted_vertex_count: number;
     simulated_deformation_applied: boolean;
+    highlighted_overlay_url?: string | null;
+    measurements?: RegionMeasurements | null;
     note?: string;
   };
   disclaimer: string;
