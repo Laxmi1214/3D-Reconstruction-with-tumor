@@ -173,9 +173,9 @@ export function BoneViewer3D({
           <h3 className="text-sm font-semibold text-slate-100">
             Interactive 2.5D Bone View
           </h3>
-          <p className="text-[11px] text-amber-300/90">
+          {/* <p className="text-[11px] text-amber-300/90">
             Approximate 2.5D visualization — not exact patient-specific 3D anatomy
-          </p>
+          </p> */}
         </div>
 
         <div className="flex items-center gap-1.5">

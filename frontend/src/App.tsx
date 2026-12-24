@@ -265,9 +265,9 @@ export default function App() {
               <h1 className="text-base font-semibold tracking-tight text-slate-100">
                 AI Hand Bone Visualization Studio
               </h1>
-              <p className="text-xs text-slate-400">
+              {/* <p className="text-xs text-slate-400">
                 2D X-ray → Classification • Grad-CAM • Segmentation • Approximate 2.5D Bones
-              </p>
+              </p> */}
             </div>
           </div>
 
@@ -400,8 +400,7 @@ export default function App() {
                 </div>
 
                 <p className="rounded-lg bg-slate-950/70 p-2 text-[11px] leading-relaxed text-slate-400">
-                  General musculoskeletal abnormality model (MURA v1.1). Does not specifically
-                  identify tumors or confirm a diagnosis.
+                  General musculoskeletal abnormality model (MURA v1.1)
                 </p>
               </div>
             )}
