@@ -45,7 +45,7 @@ export async function generateGroqRadiologyReport(
     );
   }
 
-  const model = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+  const model = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b';
 
   const userPrompt = [
     'Please draft a preliminary natural-language radiology report using ONLY the structured findings below:',
