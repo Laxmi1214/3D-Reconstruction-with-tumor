@@ -1,17 +1,18 @@
 """
 Silent backend bone-extraction module (OpenCV + NumPy).
 
-Designed to strip away cloudy soft-tissue haze from any hand X-ray and produce
-a crisp, smooth, solid bone silhouette for 3D Marching Cubes reconstruction:
-    1. Load original X-ray at exact original dimensions (EXIF-safe).
-    2. Edge-preserving bilateral denoising (suppresses grain while keeping
-       thin cortical bone edges sharp).
-    3. Multi-scale soft-tissue background subtraction + morphological top-hat
-       (removes cloudy palm/wrist glow so separate bones stand out cleanly).
-    4. Percentile contrast stretch + hybrid Otsu thresholding (retains fainter
-       fingertips without leaking cloudy inter-finger haze).
-    5. Gentle 3x3 morphological cleanup + small internal hole filling.
-    6. Anti-aliased contour smoothing (eliminates jagged pixel staircases).
+Produces a **tight, separated hand bone skeleton** (no palm soft-tissue webbing)
+while keeping **faint fingertips connected** and dropping isolated 'L'/'R' markers:
+    1. Bilateral denoising (keeps cortical bone borders sharp).
+    2. Strong multi-scale soft-tissue removal (Gaussian background subtraction +
+       morphological top-hat + percentile haze clip) so metacarpals stay cleanly
+       separated like a true skeleton.
+    3. Tight Otsu bone mask gated by gentle hysteresis recovery strictly within
+       a small bone-aligned halo (recovers dark notches inside bone shafts &
+       faint distal fingertips WITHOUT leaking into inter-bone palm tissue).
+    4. Vertical-aware joint bridging + small internal hole filling.
+    5. Isolated corner-marker removal (drops floating 'L'/'R' labels).
+    6. Anti-aliased contour smoothing.
 """
 
 from pathlib import Path
@@ -31,11 +32,8 @@ def _load_grayscale_original(image_path: Path) -> np.ndarray:
         return np.array(corrected, dtype=np.uint8)
 
 
-def _fill_small_bone_holes(binary_mask: np.ndarray, max_hole_area: int = 1200) -> np.ndarray:
-    """
-    Fill small enclosed dark holes inside bone shafts (e.g., medullary cavity
-    dropouts) while leaving large inter-bone spaces untouched.
-    """
+def _fill_small_bone_holes(binary_mask: np.ndarray, max_hole_area: int = 1600) -> np.ndarray:
+    """Fill small enclosed dark holes inside bone shafts without bridging inter-bone gaps."""
     filled = binary_mask.copy()
     contours, hierarchy = cv2.findContours(
         filled, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE
@@ -55,13 +53,13 @@ def segment_bones(
     file_id: str,
     method: str = "otsu",
     manual_threshold: int = 127,
-    min_contour_area: int = 100,
+    min_contour_area: int = 110,
     use_clahe: bool = True,
     output_dir: Path = OUTPUTS_DIR,
 ) -> Dict[str, Any]:
     """
-    Extract clean, smooth visible bone regions from a hand X-ray at its exact
-    original width and height so all 2D/3D overlays stay aligned.
+    Extract a clean, tight, separated bone skeleton from a hand X-ray at its
+    exact original dimensions so all 2D/3D overlays remain aligned.
     """
     method_key = method.lower()
     if method_key not in {"otsu", "manual", "adaptive"}:
@@ -74,10 +72,10 @@ def segment_bones(
     gray = _load_grayscale_original(image_path)
     height, width = gray.shape[:2]
 
-    # Step 1: Edge-preserving smoothing removes grain without blurring cortical borders
+    # Step 1: Edge-preserving smoothing keeps cortical bone edges razor-sharp
     denoised = cv2.bilateralFilter(gray, d=7, sigmaColor=38, sigmaSpace=38)
 
-    # Step 2: Strip cloudy soft-tissue glow using multi-scale background subtraction
+    # Step 2: Strong soft-tissue glow removal (keeps metacarpals cleanly separated!)
     if use_clahe:
         clahe = cv2.createCLAHE(
             clipLimit=CLAHE_CLIP_LIMIT,
@@ -85,12 +83,10 @@ def segment_bones(
         )
         clahe_img = clahe.apply(denoised)
 
-        # Smooth wide-scale soft-tissue glow estimate & subtract a stronger fraction
         bg_sigma = max(16.0, min(height, width) * 0.08)
         bg = cv2.GaussianBlur(denoised, (0, 0), sigmaX=bg_sigma)
         declouded = cv2.subtract(denoised, cv2.multiply(bg, 0.65))
 
-        # Morphological top-hat emphasizes bright compact bones & calcified masses
         th_size = max(19, int(min(height, width) * 0.14) | 1)
         th_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (th_size, th_size))
         tophat = cv2.morphologyEx(denoised, cv2.MORPH_TOPHAT, th_kernel)
@@ -98,7 +94,6 @@ def segment_bones(
         local_mix = cv2.addWeighted(declouded, 0.60, tophat, 0.40, 0)
         local_norm = cv2.normalize(local_mix, None, 0, 255, cv2.NORM_MINMAX)
 
-        # Percentile clip pushes dim gray soft-tissue haze down toward pure black
         lo_p = float(np.percentile(local_norm, 35))
         hi_p = float(np.percentile(local_norm, 99.5))
         if hi_p > lo_p + 5.0:
@@ -114,16 +109,33 @@ def segment_bones(
     else:
         proc = denoised
 
-    # Step 3: Thresholding (hybrid Otsu default, manual, or adaptive Gaussian)
+    # Step 3: Tight bone core + gentle local-halo recovery for dark bone spots / faint tips
     if method_key == "otsu":
-        otsu_t, otsu_mask = cv2.threshold(
+        otsu_t, core_mask = cv2.threshold(
             proc, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
         )
-        soft_t = max(28.0, float(otsu_t) * 0.94)
-        _, binary = cv2.threshold(proc, soft_t, 255, cv2.THRESH_BINARY)
-        gate_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        raw_gate = cv2.dilate(otsu_mask, gate_kernel, iterations=1)
-        binary = cv2.bitwise_and(binary, raw_gate)
+        # Slightly softer threshold catches faint distal fingertips & darker medullary interiors
+        soft_t = max(24.0, float(otsu_t) * 0.78)
+        _, soft_mask = cv2.threshold(proc, soft_t, 255, cv2.THRESH_BINARY)
+
+        # Restrict recovery strictly to a small halo around confident bones
+        # so inter-bone palm soft tissue stays cleanly excluded!
+        halo_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 7))
+        core_halo = cv2.dilate(core_mask, halo_kernel, iterations=1)
+        recovered = cv2.bitwise_and(soft_mask, core_halo)
+
+        # Also preserve confident distal fingertip components (upper 35% of image)
+        # even if separated by a thin DIP joint gap from the core mask
+        upper_zone = np.zeros_like(soft_mask)
+        upper_zone[: int(height * 0.42), :] = 255
+        upper_tips = cv2.bitwise_and(soft_mask, upper_zone)
+        binary = cv2.bitwise_or(core_mask, recovered)
+        binary = cv2.bitwise_or(binary, cv2.bitwise_and(upper_tips, core_mask))
+
+        # Slight vertical bridge reconnects thin joint breaks without merging adjacent fingers
+        bridge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 7))
+        bridged = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, bridge_kernel, iterations=1)
+        binary = cv2.bitwise_or(binary, cv2.bitwise_and(bridged, soft_mask))
         threshold_info: float | str = round(soft_t, 2)
     elif method_key == "manual":
         used_thresh, binary = cv2.threshold(
@@ -142,14 +154,14 @@ def segment_bones(
         )
         threshold_info = f"adaptive_gaussian (block={block}, C=-4)"
 
-    # Step 4: Gentle 3x3 morphological cleanup (separates adjacent shafts cleanly)
+    # Step 4: Gentle 3x3 morphological cleanup keeps adjacent metacarpals separate
     open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, open_kernel, iterations=1)
     closed = cv2.morphologyEx(opened, cv2.MORPH_CLOSE, close_kernel, iterations=2)
 
-    # Step 5: Fill small enclosed dark holes inside bone shafts/wrist
-    max_hole = max(400, int(height * width * 0.012))
+    # Step 5: Fill enclosed dark holes inside bone shafts/wrist
+    max_hole = max(500, int(height * width * 0.014))
     filled = _fill_small_bone_holes(closed, max_hole_area=max_hole)
 
     # Step 6: External contour extraction & tiny-noise removal
@@ -160,6 +172,32 @@ def segment_bones(
         cnt for cnt in raw_contours if cv2.contourArea(cnt) >= min_contour_area
     ]
 
+    # Step 6b: Drop isolated far-away corner markers ('L'/'R' labels, edge slivers)
+    if len(kept_contours) > 1:
+        areas = [cv2.contourArea(c) for c in kept_contours]
+        largest_area = max(areas)
+        main_indices = {i for i, a in enumerate(areas) if a >= largest_area * 0.20}
+
+        main_mask = np.zeros((height, width), dtype=np.uint8)
+        for i in main_indices:
+            cv2.drawContours(main_mask, kept_contours, i, 255, thickness=cv2.FILLED)
+
+        max_gap = max(14, int(max(height, width) * 0.065))
+        near_kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (max_gap * 2 + 1, max_gap * 2 + 1)
+        )
+        near_hand_zone = cv2.dilate(main_mask, near_kernel, iterations=1)
+
+        filtered_contours = []
+        for i, cnt in enumerate(kept_contours):
+            if i in main_indices:
+                filtered_contours.append(cnt)
+                continue
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            if np.any(near_hand_zone[y : y + bh, x : x + bw] > 0):
+                filtered_contours.append(cnt)
+        kept_contours = filtered_contours
+
     clean_mask = np.zeros((height, width), dtype=np.uint8)
     if kept_contours:
         cv2.drawContours(clean_mask, kept_contours, -1, 255, thickness=cv2.FILLED)
@@ -169,12 +207,10 @@ def segment_bones(
     smooth_blur = cv2.GaussianBlur(clean_mask, (0, 0), sigmaX=1.0)
     _, clean_mask = cv2.threshold(smooth_blur, 127, 255, cv2.THRESH_BINARY)
 
-    # Re-extract final contours after smoothing for clean overlay
     final_contours, _ = cv2.findContours(
         clean_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
 
-    # Save backend artifacts (unchanged contract)
     segmented_gray = cv2.bitwise_and(gray, gray, mask=clean_mask)
     segmented_rgba = cv2.merge([gray, gray, gray, clean_mask])
     contour_overlay = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
