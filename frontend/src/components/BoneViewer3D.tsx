@@ -69,10 +69,10 @@ function BoneModelMesh({
       const hasVertexColors = Boolean(mesh.geometry.getAttribute('color'));
       const useVertexColors = hasVertexColors && showHighlight;
       return new MeshStandardMaterial({
-        color: useVertexColors ? new Color('#ffffff') : new Color('#e8e2d4'),
+        color: useVertexColors ? new Color('#f6f1e6') : new Color('#e6decb'),
         vertexColors: useVertexColors,
-        roughness: 0.48,
-        metalness: 0.06,
+        roughness: 0.42,
+        metalness: 0.04,
         wireframe,
       });
     });
@@ -243,9 +243,11 @@ export function BoneViewer3D({
             shadows
           >
             <color attach="background" args={['#090d16']} />
-            <ambientLight intensity={0.65} />
-            <directionalLight position={[2.5, 3.0, 4.0]} intensity={1.15} castShadow />
-            <directionalLight position={[-2.5, -1.5, -3.0]} intensity={0.55} color="#cbd5e1" />
+            {/* Soft 3-point studio lighting for smooth rounded bone definition */}
+            <ambientLight intensity={0.48} color="#f5f0e6" />
+            <directionalLight position={[2.2, 3.0, 3.8]} intensity={1.35} color="#fff7eb" castShadow />
+            <directionalLight position={[-2.8, 0.8, 2.2]} intensity={0.55} color="#cfe0f5" />
+            <directionalLight position={[0.0, -1.8, -3.5]} intensity={0.75} color="#e2e8f0" />
             <BoneModelMesh
               modelUrl={modelUrl}
               showHighlight={showHighlight}
