@@ -31,6 +31,10 @@ from app.reconstruction.abnormality_highlight import (
     load_saved_manual_annotation,
     propose_auto_region_from_attention,
 )
+from app.reconstruction.anatomical_reconstructor import (
+    generate_anatomical_bone_mesh,
+    is_anatomical_template_available,
+)
 from app.reconstruction.mesh_generator import generate_bone_mesh_from_mask
 from app.segmentation.bone_segmentation import segment_bones
 
@@ -382,18 +386,29 @@ async def reconstruct_bone_25d(
                 highlight_source = "auto_attention_proposal"
 
     try:
-        mesh_result = generate_bone_mesh_from_mask(
-            mask_path=mask_path,
-            file_id=active_id,
-            depth_scale=depth_scale,
-            max_grid_size=max_grid_size,
-            smooth_iterations=smooth_iterations,
-            export_format=export_format,
-            highlight_region_px=highlight_region_px,
-            simulate_deformation=simulate_deformation,
-            original_image_path=original_path,
-            highlight_source=highlight_source,
-        )
+        if is_anatomical_template_available():
+            mesh_result = generate_anatomical_bone_mesh(
+                mask_path=mask_path,
+                file_id=active_id,
+                highlight_region_px=highlight_region_px,
+                simulate_deformation=simulate_deformation,
+                original_image_path=original_path,
+                highlight_source=highlight_source,
+                export_format=export_format,
+            )
+        else:
+            mesh_result = generate_bone_mesh_from_mask(
+                mask_path=mask_path,
+                file_id=active_id,
+                depth_scale=depth_scale,
+                max_grid_size=max_grid_size,
+                smooth_iterations=smooth_iterations,
+                export_format=export_format,
+                highlight_region_px=highlight_region_px,
+                simulate_deformation=simulate_deformation,
+                original_image_path=original_path,
+                highlight_source=highlight_source,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

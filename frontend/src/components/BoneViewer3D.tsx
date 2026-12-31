@@ -88,15 +88,19 @@ function BoneModelMesh({
 
   return (
     <group>
-      {sceneRoot.map((mesh, idx) => (
-        <mesh
-          key={`${mesh.uuid}-${idx}`}
-          geometry={mesh.geometry}
-          material={materials[idx]}
-          castShadow
-          receiveShadow
-        />
-      ))}
+      {sceneRoot.map((mesh, idx) => {
+        const isTumorMesh = mesh.name.toLowerCase().includes('tumor');
+        if (isTumorMesh && !showHighlight) return null;
+        return (
+          <mesh
+            key={`${mesh.uuid}-${idx}`}
+            geometry={mesh.geometry}
+            material={materials[idx]}
+            castShadow
+            receiveShadow
+          />
+        );
+      })}
     </group>
   );
 }
